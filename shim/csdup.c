@@ -579,7 +579,8 @@ static DWORD WINAPI install(void *arg)
     return 0;
 }
 
-BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
+/* draal adds this DLL to the app's import table with Detours, which requires an export at ordinal 1. */
+__declspec(dllexport) BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
