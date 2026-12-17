@@ -460,6 +460,78 @@ static void patch(void **slot, void *fn)
     VirtualProtect(slot, sizeof(void *), old, &old);
 }
 
+/* ---------------------------------------------------------------- */
+
+/*
+ * The app delay-loads its imports. A function that Wine's DLL does not export
+ * makes the delay-load helper raise 0xC06D007F, which nothing handles, so the
+ * app dies. Wine's user32 has no touch injection, which the app sets up when
+ * it connects to a room. Resolving those import slots here keeps the helper
+ * from ever running for them.
+ */
+static BOOL WINAPI stub_InitializeTouchInjection(UINT32 max_count, DWORD mode)
+{
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+static BOOL WINAPI stub_InjectTouchInput(UINT32 count, const void *contacts)
+{
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+static const struct { const char *dll, *name; void *stub; } missing_imports[] =
+{
+    { "user32.dll", "InitializeTouchInjection", stub_InitializeTouchInjection },
+    { "user32.dll", "InjectTouchInput", stub_InjectTouchInput },
+};
+
+typedef struct delay_descriptor
+{
+    DWORD attributes, dll_name, module, iat, name_table, bound_iat, unload_iat, timestamp;
+} delay_descriptor;
+
+static void stub_missing_imports(void)
+{
+    BYTE *base = (BYTE *)GetModuleHandleW(NULL);
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+    delay_descriptor *desc;
+    unsigned int i;
+
+    if (!dir->VirtualAddress) return;
+    for (desc = (delay_descriptor *)(base + dir->VirtualAddress); desc->dll_name; ++desc)
+    {
+        const char *dll;
+        IMAGE_THUNK_DATA *names;
+        void **slots;
+        HMODULE module;
+
+        /* Without this flag the fields are addresses, as only pre-2000 linkers wrote them. */
+        if (!(desc->attributes & 1)) continue;
+        dll = (const char *)(base + desc->dll_name);
+        names = (IMAGE_THUNK_DATA *)(base + desc->name_table);
+        slots = (void **)(base + desc->iat);
+        /* Loading a DLL here could change what the app sees; one not loaded yet is left alone. */
+        if (!(module = GetModuleHandleA(dll))) continue;
+        for (; names->u1.AddressOfData; ++names, ++slots)
+        {
+            const char *name;
+
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+            name = (const char *)((IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData))->Name;
+            for (i = 0; i < ARRAYSIZE(missing_imports); ++i)
+            {
+                if (lstrcmpiA(dll, missing_imports[i].dll) || strcmp(name, missing_imports[i].name)) continue;
+                if (GetProcAddress(module, name)) continue;
+                patch(slots, missing_imports[i].stub);
+                logmsg("csdup: %s has no %s, stubbed", dll, name);
+            }
+        }
+    }
+}
+
 static DWORD WINAPI install(void *arg)
 {
     IDXGIFactory1 *factory;
@@ -469,6 +541,7 @@ static DWORD WINAPI install(void *arg)
     IDXGIOutput5 *output5;
     HRESULT hr;
 
+    stub_missing_imports();
     if (FAILED(hr = CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&factory)))
     {
         logmsg("csdup: CreateDXGIFactory1 failed %#lx", hr);
