@@ -1,10 +1,13 @@
 #!/bin/sh
 # Builds the DXGI Desktop Duplication shim (csdup.dll) as a 32-bit Windows DLL
 # and downloads a pinned draal.exe, which starts the app with the shim, into
-# build/.
+# build/. Also builds the Wayland capture helper (build/capture-helper) as a
+# native program.
 #
-# Uses i686-w64-mingw32-gcc if installed, otherwise downloads a pinned Zig
-# toolchain into .toolchain/ (no root needed).
+# The shim uses i686-w64-mingw32-gcc if installed, otherwise a pinned Zig
+# toolchain downloaded into .toolchain/ (no root needed). The helper uses the
+# host cc with libdbus-1 and libpipewire-0.3. Without them the helper is
+# skipped, which only matters on a Wayland session.
 #
 # Usage: sh scripts/build.sh
 set -e
@@ -61,4 +64,16 @@ if ! echo "$DRAAL_SHA256  $OUT/draal.exe" | sha256sum -c --status 2>/dev/null; t
     mv -f "$OUT/draal.exe.part" "$OUT/draal.exe"
 fi
 
+HELPER_LIBS="dbus-1 libpipewire-0.3"
+if command -v cc >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 &&
+        pkg-config --exists $HELPER_LIBS; then
+    echo "Building the Wayland capture helper"
+    cc -std=c11 -O2 -Wall -Wextra -o "$OUT/capture-helper" "$DIR/helper/capture-helper.c" \
+        $(pkg-config --cflags --libs $HELPER_LIBS)
+else
+    rm -f "$OUT/capture-helper"
+    echo "Wayland capture helper not built. It needs cc, pkg-config and the packages libdbus-1-dev libpipewire-0.3-dev."
+fi
+
 ls -l "$OUT/csdup.dll" "$OUT/draal.exe"
+[ ! -x "$OUT/capture-helper" ] || ls -l "$OUT/capture-helper"
